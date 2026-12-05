@@ -105,9 +105,8 @@ GUIA = (
     "  Lexico       convierte el texto en tokens\n"
     "  Sintactico   valida la gramatica y arma el AST\n"
     "  Semantico    revisa declaraciones y compatibilidad de tipos\n"
-    "  Cuadruplos   genera el codigo intermedio en la tabla derecha\n"
-    "  Traductor    al guardar genera tambien el archivo .cpp en\n"
-    "               la misma carpeta y con el mismo nombre\n\n"
+    "  Traductor    genera codigo C++ directo y al guardar crea\n"
+    "               el archivo .cpp en la misma carpeta\n\n"
     "ERRORES\n───────\n"
     "  Todos los errores aparecen en la terminal inferior,\n"
     "  cada uno con el codigo de la fase donde ocurrio:\n"
@@ -116,7 +115,7 @@ GUIA = (
     "  nope 603   error semantico\n\n"
     "ATAJOS\n──────\n"
     "  F5   analiza el codigo, muestra errores en la terminal\n"
-    "       inferior y genera los cuadruplos si no hay errores\n"
+    "       inferior y prepara la traduccion a C++ si no hay errores\n"
 )
 
 
@@ -175,95 +174,6 @@ class Boton(tk.Canvas):
             self.cmd()
 
 
-class Tabla(tk.Frame):
-    COLS = [("Linea", 50), ("Col", 50), ("Lexema", 160), ("Token", 140), ("Categoria", 150)]
-    AH = 24
-    HH = 28
-
-    def __init__(self, master, app):
-        super().__init__(master, bg=app.c["bgCard"])
-        self.app = app
-        self.filas = []
-        self.sel = None
-        self.cv = tk.Canvas(self, bg=app.c["bgCard"], highlightthickness=0)
-        self.sb = app.barra(self, self.cv.yview)
-        self.cv.configure(yscrollcommand=self.sb.set)
-        self.sb.pack(side="right", fill="y")
-        self.cv.pack(side="left", fill="both", expand=True)
-        self.cv.bind("<Configure>", lambda e: self.dibujar())
-        self.cv.bind("<Button-1>", self.click)
-        self.cv.bind("<MouseWheel>", self.rueda)
-        self.cv.bind("<Button-4>", self.rueda)
-        self.cv.bind("<Button-5>", self.rueda)
-
-    def cortar(self, v, w):
-        f = self.app.f_tabla
-        if f.measure(v) <= w:
-            return v
-        while v and f.measure(v + "…") > w:
-            v = v[:-1]
-        return v + "…"
-
-    def rueda(self, e):
-        d = -1 if (e.num == 4 or getattr(e, "delta", 0) > 0) else 1
-        self.cv.yview_scroll(d * 3, "units")
-
-    def poner(self, filas):
-        self.filas = filas
-        self.sel = None
-        self.dibujar()
-        self.cv.yview_moveto(0)
-
-    def click(self, e):
-        y = self.cv.canvasy(e.y) - self.HH
-        i = int(y // self.AH) if y >= 0 else None
-        self.sel = i if i is not None and 0 <= i < len(self.filas) else None
-        self.dibujar()
-
-    def dibujar(self):
-        a = self.app
-        c = a.c
-        cv = self.cv
-        cv.delete("all")
-        cv.configure(bg=c["bgCard"])
-        ancho = max(cv.winfo_width(), 300)
-        base = sum(w for _, w in self.COLS)
-        cols = [(n, w * ancho / base) for n, w in self.COLS]
-        total_h = self.HH + self.AH * len(self.filas)
-        cv.configure(scrollregion=(0, 0, ancho, max(total_h, cv.winfo_height())))
-        cv.create_rectangle(0, 0, ancho, self.HH, fill=c["bgPanel"], outline="")
-        x = 0
-        for n, w in cols:
-            cv.create_text(x + 10, self.HH / 2, text=n, anchor="w", font=a.f_uib, fill=c["textMut"])
-            x += w
-        paleta = CATS_OSC if a.oscuro else CATS_CLA
-        for i, fila in enumerate(self.filas):
-            y = self.HH + i * self.AH
-            sel = i == self.sel
-            bg = c["selBg"] if sel else (c["bgRowA"] if i % 2 == 0 else c["bgRowB"])
-            cv.create_rectangle(0, y, ancho, y + self.AH, fill=bg, outline="")
-            x = 0
-            for j, (n, w) in enumerate(cols):
-                v = str(fila[j])
-                if n == "Categoria":
-                    base = paleta.get(v, c["textMut"])
-                    tw = a.f_badge.measure(v) + 16
-                    bx = x + (w - tw) / 2
-                    relleno = mezcla(base, bg, 32 if a.oscuro else 45)
-                    borde = mezcla(base, bg, 130 if a.oscuro else 180)
-                    rect_red(cv, bx, y + 3, bx + tw, y + self.AH - 3, 7, fill=relleno, outline=borde)
-                    txt = brillo(base) if a.oscuro else oscuro_(base)
-                    cv.create_text(bx + tw / 2, y + self.AH / 2, text=v, font=a.f_badge, fill=txt)
-                else:
-                    cv.create_text(x + 10, y + self.AH / 2, text=self.cortar(v, w - 14), anchor="w",
-                                   font=a.f_tabla, fill="#ffffff" if sel else c["textPri"])
-                x += w
-
-
-class TablaCuad(Tabla):
-    COLS = [("Idx", 45), ("Etiqueta", 85), ("Operacion", 95), ("Arg1", 130), ("Arg2", 110), ("Resultado", 110)]
-
-
 class Gui:
     def __init__(self, root):
         self.root = root
@@ -271,7 +181,6 @@ class Gui:
         self.c = OSCURO
         self.codigo_cpp = None
         self.winGuia = None
-        self._ultimas_cuads = []
         self._ultimo_err_txt = "Listo. Presiona Analizar (F5) para compilar."
         self._ultimo_err_tipo = "mut"
         root.title("Symbiote — Compilador")
@@ -341,7 +250,6 @@ class Gui:
         self.construir()
         self.editor.insert("1.0", actual)
         self.actualizarLineas()
-        self.cuads.poner(self._ultimas_cuads)
         self.ponerErrores(self._ultimo_err_txt, self._ultimo_err_tipo)
         if guia_abierta:
             self.mostrarGuia()
@@ -357,7 +265,7 @@ class Gui:
         marca.pack(side="left", padx=(22, 0), fill="y")
         tk.Frame(marca, bg=c["bgHeader"]).pack(expand=True)
         tk.Label(marca, text="SYMBIOTE", font=self.f_title, fg=ACC, bg=c["bgHeader"], anchor="w").pack(anchor="w")
-        tk.Label(marca, text="COMPILADOR — CUADRUPLOS Y TRADUCTOR C++", font=self.f_sub, fg=c["textMut"],
+        tk.Label(marca, text="COMPILADOR Y TRADUCTOR A C++", font=self.f_sub, fg=c["textMut"],
                  bg=c["bgHeader"], anchor="w").pack(anchor="w")
         tk.Frame(marca, bg=c["bgHeader"]).pack(expand=True)
 
@@ -401,15 +309,10 @@ class Gui:
         self.pw_v = tk.PanedWindow(cu, orient="vertical", sashwidth=8, bg=c["bgBase"], bd=0, sashrelief="flat")
         self.pw_v.pack(fill="both", expand=True)
 
-        self.pw_h = tk.PanedWindow(self.pw_v, orient="horizontal", sashwidth=8, bg=c["bgBase"], bd=0, sashrelief="flat")
-        izq = self.panelEditor(self.pw_h)
-        der = self.panelCuadruplos(self.pw_h)
-        self.pw_h.add(izq, stretch="always", minsize=320)
-        self.pw_h.add(der, stretch="always", minsize=320)
-
+        ed = self.panelEditor(self.pw_v)
         term = self.panelTerminal(self.pw_v)
 
-        self.pw_v.add(self.pw_h, stretch="always", minsize=260)
+        self.pw_v.add(ed, stretch="always", minsize=260)
         self.pw_v.add(term, stretch="never", minsize=120)
 
         self.root.after(40, self._ajustarPaneles)
@@ -418,11 +321,8 @@ class Gui:
         try:
             self.root.update_idletasks()
             alto = self.pw_v.winfo_height()
-            ancho = self.pw_h.winfo_width()
             if alto > 300:
                 self.pw_v.sash_place(0, 0, int(alto * 0.72))
-            if ancho > 500:
-                self.pw_h.sash_place(0, int(ancho * 0.50), 0)
         except tk.TclError:
             pass
 
@@ -483,15 +383,6 @@ class Gui:
         ln.insert("1.0", txt, "r")
         ln.configure(state="disabled")
         ln.yview_moveto(self.editor.yview()[0])
-
-    def panelCuadruplos(self, master):
-        c = self.c
-        p, inner = self.tarjeta(master, "Cuadruplos")
-        marco = tk.Frame(inner, bg=c["bgCard"], highlightbackground=c["divider"], highlightthickness=1)
-        marco.pack(fill="both", expand=True)
-        self.cuads = TablaCuad(marco, self)
-        self.cuads.pack(fill="both", expand=True)
-        return p
 
     def panelTerminal(self, master):
         c = self.c
@@ -596,23 +487,17 @@ class Gui:
         total = len(todos)
         if total == 0:
             try:
-                filas = Cuadruples.generar(codigo)
-                self._ultimas_cuads = filas
-                self.cuads.poner(filas)
+                Cuadruples.procesar_symbiote(codigo)
                 self.codigo_cpp = traducir(Cuadruples.cuadruplos)
-                self.ponerErrores("Sin errores. Cuadruplos y traduccion a C++ listos.", "ok")
+                self.ponerErrores("Sin errores. Traduccion a C++ lista.", "ok")
                 self.setEstado("Analisis completo sin errores", True)
                 return True
             except Exception as ex:
-                self._ultimas_cuads = []
-                self.cuads.poner([])
                 self.codigo_cpp = None
-                self.ponerErrores("Error al generar cuadruplos o traducir a C++: " + str(ex), "err")
-                self.setEstado("Error al generar cuadruplos / C++", False)
+                self.ponerErrores("Error al traducir a C++: " + str(ex), "err")
+                self.setEstado("Error al traducir a C++", False)
                 return False
         else:
-            self._ultimas_cuads = []
-            self.cuads.poner([])
             self.codigo_cpp = None
             self.ponerErrores("\n".join(todos), "err")
             self.setEstado("%d error(es) encontrado(s) — revisa la terminal inferior" % total, False)

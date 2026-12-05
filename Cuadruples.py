@@ -146,7 +146,130 @@ def separar_condicion(cond):
 
 
 def tokenizar(expresion):
-    return re.findall(r"[A-Za-z0-9_.]+|\S", expresion)
+    return re.findall(r'"[^"]*"|[A-Za-z0-9_.]+|\S', expresion)
+
+
+def tokenizar_cond(expresion):
+    return re.findall(r'"[^"]*"|>=|<=|==|!=|&&|\|\||[A-Za-z0-9_.]+|[()+\-*/<>!]', expresion)
+
+
+def quitar_parens_externos(toks):
+    while len(toks) >= 2 and toks[0] == "(" and toks[-1] == ")":
+        nivel = 0
+        cierra_al_final = True
+        for i, t in enumerate(toks):
+            if t == "(":
+                nivel += 1
+            elif t == ")":
+                nivel -= 1
+                if nivel == 0 and i < len(toks) - 1:
+                    cierra_al_final = False
+                    break
+        if cierra_al_final and nivel == 0:
+            toks = toks[1:-1]
+        else:
+            break
+    return toks
+
+
+def evaluar_expr_completa(expresion):
+    global cuadruplos, temp_id
+
+    toks = tokenizar_cond(expresion)
+    pos = [0]
+
+    def actual():
+        return toks[pos[0]] if pos[0] < len(toks) else None
+
+    def consumir():
+        t = actual()
+        pos[0] += 1
+        return t
+
+    def nuevo_temp():
+        global temp_id
+        nombre = "T" + str(temp_id)
+        temp_id += 1
+        return nombre
+
+    def parse_bin(sub, ops):
+        izq = sub()
+        while actual() in ops:
+            op = consumir()
+            der = sub()
+            t = nuevo_temp()
+            cuadruplos.append((op, izq, der, t))
+            izq = t
+        return izq
+
+    def parse_or():
+        return parse_bin(parse_and, ("||",))
+
+    def parse_and():
+        return parse_bin(parse_eq, ("&&",))
+
+    def parse_eq():
+        return parse_bin(parse_cmp, ("==", "!="))
+
+    def parse_cmp():
+        return parse_bin(parse_add, (">=", "<=", ">", "<"))
+
+    def parse_add():
+        return parse_bin(parse_mul, ("+", "-"))
+
+    def parse_mul():
+        return parse_bin(parse_unary, ("*", "/"))
+
+    def parse_unary():
+        if actual() == "!":
+            consumir()
+            val = parse_unary()
+            t = nuevo_temp()
+            cuadruplos.append(("!", val, "_", t))
+            return t
+        if actual() == "-":
+            consumir()
+            val = parse_unary()
+            t = nuevo_temp()
+            cuadruplos.append(("-", "0", val, t))
+            return t
+        return parse_cast()
+
+    def parse_cast():
+        val = parse_atom()
+        while actual() == "as":
+            consumir()
+            tipo = consumir() or ""
+            t = nuevo_temp()
+            cuadruplos.append(("CAST", val, tipo, t))
+            val = t
+        return val
+
+    def parse_atom():
+        if actual() == "(":
+            consumir()
+            val = parse_or()
+            if actual() == ")":
+                consumir()
+            return val
+        return consumir() or ""
+
+    return parse_or()
+
+
+def evaluar_condicion(cond):
+    toks = quitar_parens_externos(tokenizar_cond(cond))
+    ops_rel = (">=", "<=", "==", "!=", ">", "<")
+    if (
+        len(toks) == 3
+        and toks[1] in ops_rel
+        and toks[0] not in ("(", ")", "!")
+        and toks[2] not in ("(", ")", "!")
+    ):
+        return toks[0], toks[1], toks[2]
+
+    res = evaluar_expr_completa(cond)
+    return res, "==", "true"
 
 
 def con_etq(q, etq):
@@ -196,7 +319,7 @@ def procesar_symbiote(codigo_fuente):
 
         # VARIABLES
         elif linea.startswith("let "):
-            partes = linea.replace(";", "").split("=")
+            partes = linea.replace(";", "").split("=", 1)
 
             declaracion = partes[0].strip()
             datos = declaracion.replace("let ", "").split("be")
@@ -210,9 +333,7 @@ def procesar_symbiote(codigo_fuente):
 
             if len(partes) > 1:
                 expresion = partes[1].strip()
-
-                convertir_a_postfijo(tokenizar(expresion))
-                resultado = operacion_cuadruplos()
+                resultado = evaluar_expr_completa(expresion)
 
                 cuadruplos.append(
                     ("=", resultado, "_", nombre_var)
@@ -221,14 +342,10 @@ def procesar_symbiote(codigo_fuente):
         # OUTPUT
         elif linea.startswith("emit"):
             expresion = linea[linea.find("(") + 1:linea.rfind(")")].strip()
-            partes_emit = expresion.split("+")
-
-            for parte in partes_emit:
-                parte = parte.strip()
-
-                cuadruplos.append(
-                    ("EMIT", parte, "_", "_")
-                )
+            resultado = evaluar_expr_completa(expresion)
+            cuadruplos.append(
+                ("EMIT", resultado, "_", "_")
+            )
 
         # INPUT
         elif linea.startswith("in("):
@@ -249,7 +366,7 @@ def procesar_symbiote(codigo_fuente):
             label_id += 2
 
             cond = linea[linea.find("(") + 1:linea.rfind(")")]
-            arg1, op, arg2 = separar_condicion(cond)
+            arg1, op, arg2 = evaluar_condicion(cond)
 
             cuadruplos.append(
                 (op, arg1, arg2, etq_si)
@@ -266,11 +383,22 @@ def procesar_symbiote(codigo_fuente):
             etq_fin = "salto" + str(label_id + 2)
             label_id += 3
 
-            cond = linea[linea.find("(") + 1:linea.rfind(")")]
-            arg1, op, arg2 = separar_condicion(cond)
+            if "(" in linea and ")" in linea:
+                cond = linea[linea.find("(") + 1:linea.rfind(")")]
+            else:
+                cond = linea[len("while"):].replace("{", "").strip()
 
-            cuadruplos.append((op, arg1, arg2, etq_cuerpo, etq_ini))
+            inicio_cond = len(cuadruplos)
+            arg1, op, arg2 = evaluar_condicion(cond)
+
+            cuadruplos.append((op, arg1, arg2, etq_cuerpo))
+            cuadruplos[inicio_cond] = con_etq(cuadruplos[inicio_cond], etq_ini)
             cuadruplos.append(("_", "_", "_", etq_fin))
+
+            if pendiente and len(cuadruplos) > marca:
+                for etq in pendiente:
+                    cuadruplos[marca] = con_etq(cuadruplos[marca], etq)
+                pendiente = []
 
             pendiente = [etq_cuerpo]
             marca = len(cuadruplos)
@@ -285,12 +413,10 @@ def procesar_symbiote(codigo_fuente):
 
             var = m.group(1)
 
-            convertir_a_postfijo(tokenizar(m.group(2)))
-            inicio = operacion_cuadruplos()
+            inicio = evaluar_expr_completa(m.group(2))
             cuadruplos.append(("=", inicio, "_", var))
 
-            convertir_a_postfijo(tokenizar(m.group(3)))
-            limite = operacion_cuadruplos()
+            limite = evaluar_expr_completa(m.group(3))
 
             etq_ini = "salto" + str(label_id)
             etq_cuerpo = "salto" + str(label_id + 1)
@@ -299,6 +425,11 @@ def procesar_symbiote(codigo_fuente):
 
             cuadruplos.append(("<=", var, limite, etq_cuerpo, etq_ini))
             cuadruplos.append(("_", "_", "_", etq_fin))
+
+            if pendiente and len(cuadruplos) > marca:
+                for etq in pendiente:
+                    cuadruplos[marca] = con_etq(cuadruplos[marca], etq)
+                pendiente = []
 
             pendiente = [etq_cuerpo]
             marca = len(cuadruplos)
@@ -348,7 +479,7 @@ def procesar_symbiote(codigo_fuente):
 
         # NORMAL VARIABLE ASSIGNMENT / CAST
         elif "=" in linea and ";" in linea:
-            partes = linea.replace(";", "").split("=")
+            partes = linea.replace(";", "").split("=", 1)
 
             variable = partes[0].strip()
             expresion = partes[1].strip()
@@ -360,8 +491,7 @@ def procesar_symbiote(codigo_fuente):
                     ("CAST", valor.strip(), tipo.strip(), variable)
                 )
             else:
-                convertir_a_postfijo(tokenizar(expresion))
-                resultado = operacion_cuadruplos()
+                resultado = evaluar_expr_completa(expresion)
 
                 cuadruplos.append(
                     ("=", resultado, "_", variable)
