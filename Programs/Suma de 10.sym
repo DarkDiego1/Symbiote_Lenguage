@@ -1,0 +1,17 @@
+ITS DANGEROUS TO GO ALONE, TAKE THIS
+{
+    let L be int;
+	let N be int;
+	let Total be int;
+
+	emit("Ingresa el primer valor total");
+	in(L);
+	emit("Ingresa el segundo valor total");
+	in(N);
+
+	if(Total == 10){
+		emit("El resultado es menor a 10");
+	}else{
+		emit("Tu numero no es 10");
+	}
+}
